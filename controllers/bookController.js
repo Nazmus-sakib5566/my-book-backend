@@ -1,11 +1,69 @@
+const mongoose = require("mongoose");
 const Book = require("../models/Book");
+const { CATEGORY_KEYS, DEFAULT_CATEGORY } = require("../constants/categories");
+
+const MAX_NOTE_LENGTH = 5000;
+
+const isValidCategory = (value) => CATEGORY_KEYS.includes(value);
+
+const invalidCategory = (res) =>
+  res.status(400).json({
+    success: false,
+    message: "Invalid category",
+  });
+
+// ============================
+// HELPERS
+// ============================
+
+const isCompleted = (book) => book.currentPage >= book.totalPages;
+
+// Adds percentage + completed info to a book document.
+// Older books finished before completedAt existed fall back to updatedAt.
+const withProgress = (book) => {
+  const obj = book.toObject();
+  const completed = isCompleted(obj);
+
+  return {
+    ...obj,
+    percentage: Math.round((obj.currentPage / obj.totalPages) * 100),
+    completed,
+    completedAt: completed ? obj.completedAt || obj.updatedAt : null,
+  };
+};
+
+const invalidId = (res) =>
+  res.status(404).json({
+    success: false,
+    message: "Book not found",
+  });
+
+const serverError = (res, label, error) => {
+  console.error(`${label}:`, error);
+  return res.status(500).json({
+    success: false,
+    message: "Server error, আবার চেষ্টা করুন",
+  });
+};
+
+const findOwnBook = (req) =>
+  Book.findOne({
+    _id: req.params.id,
+    userId: req.user.id,
+  });
 
 // ============================
 // ADD BOOK
 // ============================
 const addBook = async (req, res) => {
   try {
-    const { name, totalPages } = req.body;
+    const name = String(req.body.name || "").trim();
+    const { totalPages } = req.body;
+    const category = req.body.category || DEFAULT_CATEGORY;
+
+    if (!isValidCategory(category)) {
+      return invalidCategory(res);
+    }
 
     if (!name || !totalPages) {
       return res.status(400).json({
@@ -16,7 +74,7 @@ const addBook = async (req, res) => {
 
     const pages = Number(totalPages);
 
-    if (isNaN(pages) || pages <= 0) {
+    if (!Number.isInteger(pages) || pages <= 0) {
       return res.status(400).json({
         success: false,
         message: "Total pages must be a valid number",
@@ -26,6 +84,7 @@ const addBook = async (req, res) => {
     const book = await Book.create({
       userId: req.user.id,
       name,
+      category,
       totalPages: pages,
       currentPage: 0,
     });
@@ -33,48 +92,48 @@ const addBook = async (req, res) => {
     res.status(201).json({
       success: true,
       message: "Book added successfully",
-      data: book,
+      data: withProgress(book),
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    serverError(res, "ADD BOOK ERROR", error);
   }
 };
 
 // ============================
 // GET ALL BOOKS
+// ?status=active     -> books still being read
+// ?status=completed  -> finished books (history)
+// no status          -> all books
 // ============================
 const getBooks = async (req, res) => {
   try {
+    const { status } = req.query;
+
     const books = await Book.find({
       userId: req.user.id,
     }).sort({
       createdAt: -1,
     });
 
-    const booksWithProgress = books.map((book) => {
-      const percentage = Math.round(
-        (book.currentPage / book.totalPages) * 100
-      );
+    let result = books.map(withProgress);
 
-      return {
-        ...book.toObject(),
-        percentage,
-      };
-    });
+    if (status === "active") {
+      result = result.filter((book) => !book.completed);
+    } else if (status === "completed") {
+      result = result
+        .filter((book) => book.completed)
+        .sort(
+          (a, b) => new Date(b.completedAt) - new Date(a.completedAt)
+        );
+    }
 
     res.status(200).json({
       success: true,
-      count: books.length,
-      data: booksWithProgress,
+      count: result.length,
+      data: result,
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    serverError(res, "GET BOOKS ERROR", error);
   }
 };
 
@@ -83,34 +142,22 @@ const getBooks = async (req, res) => {
 // ============================
 const getBook = async (req, res) => {
   try {
-    const book = await Book.findOne({
-      _id: req.params.id,
-      userId: req.user.id,
-    });
-
-    if (!book) {
-      return res.status(404).json({
-        success: false,
-        message: "Book not found",
-      });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return invalidId(res);
     }
 
-    const percentage = Math.round(
-      (book.currentPage / book.totalPages) * 100
-    );
+    const book = await findOwnBook(req);
+
+    if (!book) {
+      return invalidId(res);
+    }
 
     res.status(200).json({
       success: true,
-      data: {
-        ...book.toObject(),
-        percentage,
-      },
+      data: withProgress(book),
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    serverError(res, "GET BOOK ERROR", error);
   }
 };
 
@@ -119,23 +166,19 @@ const getBook = async (req, res) => {
 // ============================
 const updatePage = async (req, res) => {
   try {
-    const { currentPage } = req.body;
-
-    const book = await Book.findOne({
-      _id: req.params.id,
-      userId: req.user.id,
-    });
-
-    if (!book) {
-      return res.status(404).json({
-        success: false,
-        message: "Book not found",
-      });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return invalidId(res);
     }
 
-    const page = Number(currentPage);
+    const book = await findOwnBook(req);
 
-    if (isNaN(page)) {
+    if (!book) {
+      return invalidId(res);
+    }
+
+    const page = Number(req.body.currentPage);
+
+    if (!Number.isInteger(page)) {
       return res.status(400).json({
         success: false,
         message: "Current page must be a number",
@@ -158,25 +201,92 @@ const updatePage = async (req, res) => {
 
     book.currentPage = page;
 
-    await book.save();
+    if (page >= book.totalPages) {
+      book.completedAt = book.completedAt || new Date();
+    } else {
+      book.completedAt = null;
+    }
 
-    const percentage = Math.round(
-      (book.currentPage / book.totalPages) * 100
-    );
+    await book.save();
 
     res.status(200).json({
       success: true,
       message: "Reading progress updated",
-      data: {
-        ...book.toObject(),
-        percentage,
-      },
+      data: withProgress(book),
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
+    serverError(res, "UPDATE PAGE ERROR", error);
+  }
+};
+
+// ============================
+// UPDATE NOTE
+// ============================
+const updateNote = async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return invalidId(res);
+    }
+
+    const note = String(req.body.note ?? "").trim();
+
+    if (note.length > MAX_NOTE_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        message: `Note cannot be longer than ${MAX_NOTE_LENGTH} characters`,
+      });
+    }
+
+    const book = await findOwnBook(req);
+
+    if (!book) {
+      return invalidId(res);
+    }
+
+    book.note = note;
+    await book.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Note saved",
+      data: withProgress(book),
     });
+  } catch (error) {
+    serverError(res, "UPDATE NOTE ERROR", error);
+  }
+};
+
+// ============================
+// UPDATE CATEGORY
+// ============================
+const updateCategory = async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return invalidId(res);
+    }
+
+    const { category } = req.body;
+
+    if (!isValidCategory(category)) {
+      return invalidCategory(res);
+    }
+
+    const book = await findOwnBook(req);
+
+    if (!book) {
+      return invalidId(res);
+    }
+
+    book.category = category;
+    await book.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Category updated",
+      data: withProgress(book),
+    });
+  } catch (error) {
+    serverError(res, "UPDATE CATEGORY ERROR", error);
   }
 };
 
@@ -185,16 +295,17 @@ const updatePage = async (req, res) => {
 // ============================
 const deleteBook = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return invalidId(res);
+    }
+
     const book = await Book.findOneAndDelete({
       _id: req.params.id,
       userId: req.user.id,
     });
 
     if (!book) {
-      return res.status(404).json({
-        success: false,
-        message: "Book not found",
-      });
+      return invalidId(res);
     }
 
     res.status(200).json({
@@ -202,10 +313,27 @@ const deleteBook = async (req, res) => {
       message: "Book deleted successfully",
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
+    serverError(res, "DELETE BOOK ERROR", error);
+  }
+};
+
+// ============================
+// DELETE ALL COMPLETED BOOKS (clear history)
+// ============================
+const deleteCompletedBooks = async (req, res) => {
+  try {
+    const result = await Book.deleteMany({
+      userId: req.user.id,
+      $expr: { $gte: ["$currentPage", "$totalPages"] },
     });
+
+    res.status(200).json({
+      success: true,
+      message: "History cleared",
+      deletedCount: result.deletedCount,
+    });
+  } catch (error) {
+    serverError(res, "CLEAR HISTORY ERROR", error);
   }
 };
 
@@ -214,5 +342,8 @@ module.exports = {
   getBooks,
   getBook,
   updatePage,
+  updateNote,
+  updateCategory,
   deleteBook,
+  deleteCompletedBooks,
 };

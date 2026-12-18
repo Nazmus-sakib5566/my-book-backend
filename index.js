@@ -1,13 +1,17 @@
+// Load .env before anything else reads process.env
+require("dotenv").config();
+
 const dns = require("dns");
 dns.setServers(["8.8.8.8", "8.8.4.4"]);
 
 const express = require("express");
 const cors = require("cors");
-const dotenv = require("dotenv");
 const authRoutes = require("./routes/authRoutes");
 const connectDB = require("./config/db");
-dotenv.config();
 const app = express();
+
+// Render sits behind one proxy: read the real client IP for rate limiting
+app.set("trust proxy", 1);
 
 // ============================
 // DATABASE
