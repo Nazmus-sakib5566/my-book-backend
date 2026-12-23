@@ -46,6 +46,14 @@ const bookSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+
+    // How many times the book was read to the last page (one star each).
+    // Goes up on reaching the last page, down if that is undone.
+    timesRead: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
   },
   {
     timestamps: true,

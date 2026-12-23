@@ -5,6 +5,7 @@ const {
   getBooks,
   getBook,
   updatePage,
+  readAgain,
   updateNote,
   updateCategory,
   deleteBook,
@@ -32,6 +33,9 @@ router.get("/:id", getBook);
 
 // Update reading page
 router.patch("/:id/page", updatePage);
+
+// Read a finished book again (stars kept)
+router.patch("/:id/read-again", readAgain);
 
 // Update note
 router.patch("/:id/note", updateNote);

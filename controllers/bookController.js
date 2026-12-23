@@ -18,6 +18,12 @@ const invalidCategory = (res) =>
 
 const isCompleted = (book) => book.currentPage >= book.totalPages;
 
+// Books finished before timesRead existed count as read once
+const readCount = (book) =>
+  isCompleted(book)
+    ? Math.max(book.timesRead || 0, 1)
+    : book.timesRead || 0;
+
 // Adds percentage + completed info to a book document.
 // Older books finished before completedAt existed fall back to updatedAt.
 const withProgress = (book) => {
@@ -29,8 +35,18 @@ const withProgress = (book) => {
     percentage: Math.round((obj.currentPage / obj.totalPages) * 100),
     completed,
     completedAt: completed ? obj.completedAt || obj.updatedAt : null,
+    timesRead: readCount(obj),
   };
 };
+
+// Starts a finished book again from page 0; its stars stay
+const restartBook = (book) => {
+  book.timesRead = readCount(book);
+  book.currentPage = 0;
+  book.completedAt = null;
+};
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const invalidId = (res) =>
   res.status(404).json({
@@ -78,6 +94,27 @@ const addBook = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Total pages must be a valid number",
+      });
+    }
+
+    // Same name as a finished book: read that one again, keeping its stars
+    const finished = await Book.findOne({
+      userId: req.user.id,
+      name: { $regex: `^${escapeRegex(name)}$`, $options: "i" },
+      $expr: { $gte: ["$currentPage", "$totalPages"] },
+    }).sort({ completedAt: -1 });
+
+    if (finished) {
+      restartBook(finished);
+      finished.totalPages = pages;
+      finished.category = category;
+      await finished.save();
+
+      return res.status(200).json({
+        success: true,
+        message: "Reading again",
+        restarted: true,
+        data: withProgress(finished),
       });
     }
 
@@ -199,12 +236,21 @@ const updatePage = async (req, res) => {
       });
     }
 
+    const wasCompleted = isCompleted(book);
     book.currentPage = page;
+    const nowCompleted = isCompleted(book);
 
-    if (page >= book.totalPages) {
+    if (nowCompleted) {
       book.completedAt = book.completedAt || new Date();
     } else {
       book.completedAt = null;
+    }
+
+    // One star for each time the last page is reached; undo takes it back
+    if (!wasCompleted && nowCompleted) {
+      book.timesRead = (book.timesRead || 0) + 1;
+    } else if (wasCompleted && !nowCompleted) {
+      book.timesRead = Math.max((book.timesRead || 0) - 1, 0);
     }
 
     await book.save();
@@ -216,6 +262,41 @@ const updatePage = async (req, res) => {
     });
   } catch (error) {
     serverError(res, "UPDATE PAGE ERROR", error);
+  }
+};
+
+// ============================
+// READ AGAIN (finished book back to page 0, stars kept)
+// ============================
+const readAgain = async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return invalidId(res);
+    }
+
+    const book = await findOwnBook(req);
+
+    if (!book) {
+      return invalidId(res);
+    }
+
+    if (!isCompleted(book)) {
+      return res.status(400).json({
+        success: false,
+        message: "বইটি এখনো শেষ হয়নি",
+      });
+    }
+
+    restartBook(book);
+    await book.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Reading again",
+      data: withProgress(book),
+    });
+  } catch (error) {
+    serverError(res, "READ AGAIN ERROR", error);
   }
 };
 
@@ -342,6 +423,7 @@ module.exports = {
   getBooks,
   getBook,
   updatePage,
+  readAgain,
   updateNote,
   updateCategory,
   deleteBook,
