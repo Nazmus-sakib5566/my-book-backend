@@ -24,6 +24,13 @@ connectDB();
 app.use(cors());
 app.use(express.json());
 
+// Express 5 leaves req.body undefined when a request has no JSON body.
+// An empty object lets every route answer "missing field" (400), not 500.
+app.use((req, res, next) => {
+  req.body ??= {};
+  next();
+});
+
 // ============================
 // ROUTES
 // ============================
