@@ -7,6 +7,7 @@ const CATEGORY_KEYS = [
   "history",
   "bangladesh_affairs",
   "international_affairs",
+  "job_books",
   "translation_bn_en",
   "translation_en_bn",
   "newspaper",
