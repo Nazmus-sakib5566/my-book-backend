@@ -8,6 +8,7 @@ const express = require("express");
 const cors = require("cors");
 const authRoutes = require("./routes/authRoutes");
 const connectDB = require("./config/db");
+const keepAwake = require("./config/keepAwake");
 const app = express();
 
 // Render sits behind one proxy: read the real client IP for rate limiting
@@ -51,4 +52,5 @@ const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
+  keepAwake();
 });
